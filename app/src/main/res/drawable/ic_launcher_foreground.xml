@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal gooseneck kettle silhouette in warm amber -->
+    <path
+        android:fillColor="#F0B565"
+        android:pathData="M37,43 h32 l3,28 c0.3,2.5 -1.6,4.5 -4.1,4.5 H38.1 c-2.5,0 -4.4,-2 -4.1,-4.5 z" />
+    <!-- Lid & knob -->
+    <path
+        android:fillColor="#FFD597"
+        android:pathData="M39,39 h28 c1.1,0 2,0.9 2,2 v2 H37 v-2 c0,-1.1 0.9,-2 2,-2 z" />
+    <path
+        android:fillColor="#FFD597"
+        android:pathData="M50,34 h6 c1.1,0 2,0.9 2,2 v3 h-10 v-3 c0,-1.1 0.9,-2 2,-2 z" />
+    <!-- Gooseneck spout -->
+    <path
+        android:strokeColor="#F0B565"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M35,66 C26,64 26,48 22,42" />
+    <!-- Handle -->
+    <path
+        android:strokeColor="#F0B565"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M70,46 C81,46 81,66 71,67" />
+    <!-- Base line -->
+    <path
+        android:fillColor="#C98E3E"
+        android:pathData="M33,78 h40 c1.1,0 2,0.9 2,2 v1.5 c0,1.1 -0.9,2 -2,2 H33 c-1.1,0 -2,-0.9 -2,-2 V80 c0,-1.1 0.9,-2 2,-2 z" />
+</vector>

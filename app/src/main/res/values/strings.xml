@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Kettle</string>
+    <string name="tile_kettle_label">COSORI Kettle</string>
+    <string name="tile_kettle_desc">Heat, hold, and monitor your COSORI kettle</string>
+    <string name="complication_kettle_label">Kettle Temp</string>
+    <string name="complication_kettle_desc">Live kettle temperature while heating, or quick-launch icon when idle</string>
+</resources>
