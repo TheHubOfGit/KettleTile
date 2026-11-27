@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -49,19 +50,12 @@ class KettleBleClient(private val context: Context) : Closeable {
             discoveryEvents.offer(status)
         }
 
-        @Deprecated("Required for Android 12")
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             operationEvents.offer(status)
         }
 
-        @Deprecated("Required for Android 12")
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             operationEvents.offer(status)
-        }
-
-        @Deprecated("Required for Android 12")
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            characteristic.value?.let(::acceptNotification)
         }
 
         override fun onCharacteristicChanged(
@@ -78,9 +72,8 @@ class KettleBleClient(private val context: Context) : Closeable {
         if (!adapter.isEnabled) throw KettleException("Turn Bluetooth on first.", false)
         val savedAddress = KettlePrefs.current.deviceAddress.ifBlank { null }
         if (savedAddress != null) {
-            val direct = adapter.getRemoteDevice(savedAddress)
             try {
-                connect(direct)
+                connect(adapter.getRemoteDevice(savedAddress))
             } catch (first: Exception) {
                 close()
                 val discovered = scanForKettle() ?: throw first
@@ -125,6 +118,7 @@ class KettleBleClient(private val context: Context) : Closeable {
     private fun connect(device: BluetoothDevice) {
         connectionEvents.clear()
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            ?: throw KettleException("Could not start Bluetooth connection to the kettle.")
         val event = connectionEvents.poll(8, TimeUnit.SECONDS)
             ?: throw KettleException("Timed out connecting to the kettle. Disconnect another kettle controller and retry.")
         if (event.first != BluetoothGatt.GATT_SUCCESS || event.second != BluetoothProfile.STATE_CONNECTED) {
@@ -146,8 +140,9 @@ class KettleBleClient(private val context: Context) : Closeable {
         if (gatt?.setCharacteristicNotification(rx, true) != true) throw KettleException("Could not enable kettle notifications.")
         val descriptor = rx.getDescriptor(CCCD_UUID) ?: throw KettleException("Kettle notification descriptor is missing.", false)
         operationEvents.clear()
-        descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-        if (gatt?.writeDescriptor(descriptor) != true || operationEvents.poll(5, TimeUnit.SECONDS) != BluetoothGatt.GATT_SUCCESS) {
+        if (gatt?.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) != BluetoothStatusCodes.SUCCESS ||
+            operationEvents.poll(5, TimeUnit.SECONDS) != BluetoothGatt.GATT_SUCCESS
+        ) {
             throw KettleException("Could not subscribe to kettle notifications.")
         }
     }
@@ -157,9 +152,7 @@ class KettleBleClient(private val context: Context) : Closeable {
         for (chunk in KettleProtocol.chunks(KettleProtocol.packet(currentSequence, payload))) {
             val characteristic = tx ?: throw KettleException("Kettle is not connected.")
             operationEvents.clear()
-            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            characteristic.value = chunk
-            if (gatt?.writeCharacteristic(characteristic) != true ||
+            if (gatt?.writeCharacteristic(characteristic, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) != BluetoothStatusCodes.SUCCESS ||
                 operationEvents.poll(5, TimeUnit.SECONDS) != BluetoothGatt.GATT_SUCCESS
             ) throw KettleException("Bluetooth command write failed.")
         }
@@ -185,7 +178,7 @@ class KettleBleClient(private val context: Context) : Closeable {
         val found = LinkedBlockingQueue<BluetoothDevice>()
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val name = result.scanRecord?.deviceName.orEmpty().lowercase()
+                val name = (result.scanRecord?.deviceName ?: result.device.name).orEmpty().lowercase()
                 val services = result.scanRecord?.serviceUuids.orEmpty()
                 if (services.contains(ParcelUuid(SERVICE_UUID)) || name.contains("kettle") || name.contains("cosori")) {
                     found.offer(result.device)

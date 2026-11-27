@@ -7,6 +7,7 @@ import com.kettletile.wear.tile.requestKettleTileUpdate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class KettleUi(
     val hasKey: Boolean = false,
@@ -46,10 +50,11 @@ object KettleController {
     private lateinit var keys: KettleKeyStore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
+    private val pollerLock = Any()
     private var client: KettleBleClient? = null
     private var poller: Job? = null
-    private var watchers = 0
-    private var lastTileUpdateMs = 0L
+    private val watchers = AtomicInteger(0)
+    private val lastSurfaceUpdateMs = AtomicLong(0L)
 
     private val _state = MutableStateFlow(KettleUi())
     val state: StateFlow<KettleUi> = _state.asStateFlow()
@@ -78,41 +83,66 @@ object KettleController {
 
     fun clearKey() {
         keys.clear()
+        simJob?.cancel()
+        synchronized(pollerLock) {
+            poller?.cancel()
+            poller = null
+        }
         updateState(KettleUi(hasKey = false), immediateTile = true)
+        scope.launch { disconnect() }
     }
 
-    /** Call when the kettle screen opens; polling runs while any screen watches or the kettle heats. */
+    /** Call when the kettle screen is visible; polling runs while visible or while heating. */
     fun watch() {
         if (simulated) return
-        watchers++
+        watchers.incrementAndGet()
+        ensurePoller()
+    }
+
+    /** Trigger a poll if the screen is currently watching (e.g. right after permissions are granted). */
+    fun refreshIfWatching() {
+        if (simulated || watchers.get() <= 0) return
         ensurePoller()
     }
 
     private fun ensurePoller() {
-        if (poller?.isActive == true) return
-        poller = scope.launch {
-            while (isActive && (watchers > 0 || _state.value.heating)) {
-                refreshOnce()
-                val remaining = (_state.value.targetF ?: 0) - (_state.value.currentF ?: 0)
-                val st = _state.value
-                delay(when {
-                    // At temperature the reading only drifts a degree or two; every 2 s shows that
-                    // without keeping the radio busy for the whole hour-long hold.
-                    st.holding -> HOLD_POLL_MS
-                    st.heating -> CyclePlanner.pollIntervalMs(remaining)
-                    else -> 4_000
-                })
+        synchronized(pollerLock) {
+            if (poller?.isActive == true) return
+            if (watchers.get() <= 0 && !_state.value.heating) {
+                scope.launch { disconnectIfIdle() }
+                return
             }
-            disconnect()
+            poller = scope.launch {
+                try {
+                    while (isActive && (watchers.get() > 0 || _state.value.heating)) {
+                        refreshOnce()
+                        val remaining = (_state.value.targetF ?: 0) - (_state.value.currentF ?: 0)
+                        val st = _state.value
+                        delay(when {
+                            // At temperature the reading only drifts a degree or two; every 2 s shows that
+                            // without keeping the radio busy for the whole hour-long hold.
+                            st.holding -> HOLD_POLL_MS
+                            st.heating -> CyclePlanner.pollIntervalMs(remaining)
+                            else -> 4_000
+                        })
+                    }
+                } finally {
+                    withContext(NonCancellable) {
+                        disconnectIfIdle()
+                    }
+                }
+            }
         }
     }
 
     fun unwatch() {
-        watchers = (watchers - 1).coerceAtLeast(0)
-        if (watchers == 0 && !_state.value.heating) {
-            poller?.cancel()
-            poller = null
-            scope.launch { disconnect() }
+        val remaining = watchers.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0 && !_state.value.heating) {
+            synchronized(pollerLock) {
+                poller?.cancel()
+                poller = null
+            }
+            scope.launch { disconnectIfIdle() }
         }
     }
 
@@ -123,7 +153,7 @@ object KettleController {
             try {
                 refreshOnce()
             } finally {
-                if (watchers == 0 && !_state.value.heating) disconnect()
+                disconnectIfIdle()
             }
         }
     }
@@ -182,7 +212,7 @@ object KettleController {
         c.setTemperature(target)
         c.startHeating(target, HOLD_SECONDS)
         s = c.poll()
-        if (s.setpointF != target) { Thread.sleep(700); s = c.poll() }
+        if (s.setpointF != target) { delay(700); s = c.poll() }
         if (s.setpointF != target) {
             // Never leave it heating to a temperature nobody asked for.
             c.stopHeating()
@@ -197,9 +227,9 @@ object KettleController {
         )
     }
 
-    private fun waitForIdle(c: KettleBleClient) {
+    private suspend fun waitForIdle(c: KettleBleClient) {
         repeat(8) {
-            Thread.sleep(500)
+            delay(500)
             if (!c.poll().heating) return
         }
         throw KettleException("The kettle did not confirm that it stopped.", false)
@@ -213,7 +243,7 @@ object KettleController {
         val ackError = try { c.stopHeating(); null } catch (e: KettleException) { e }
         // The kettle can take a moment to report the change.
         var s = c.poll()
-        if (s.heating) { Thread.sleep(700); s = c.poll() }
+        if (s.heating) { delay(700); s = c.poll() }
         if (s.heating) throw ackError ?: KettleException("The kettle is still heating.")
         updateState(
             _state.value.copy(
@@ -224,16 +254,20 @@ object KettleController {
         )
     }
 
-    @Volatile private var commandWaiting = 0
+    private val commandWaiting = AtomicInteger(0)
     /** The kettle's own reason for the last refused command, shown instead of the generic error. */
     @Volatile private var lastFailure: String? = null
 
     /** User commands jump ahead of status polls and get the full retry policy. */
-    private fun command(label: String, block: (KettleBleClient) -> Unit) {
-        commandWaiting++
+    private fun command(label: String, block: suspend (KettleBleClient) -> Unit) {
+        if (!commandWaiting.compareAndSet(0, 1)) return
         updateState(_state.value.copy(sending = label, error = null), immediateTile = true)
         scope.launch {
-            val ok = try { withClient(KettleRetryPolicy.MAX_ATTEMPTS) { block(it) } } finally { commandWaiting-- }
+            val ok = try {
+                withClient(KettleRetryPolicy.MAX_ATTEMPTS) { block(it) }
+            } finally {
+                commandWaiting.set(0)
+            }
             updateState(
                 _state.value.copy(
                     sending = null,
@@ -248,10 +282,10 @@ object KettleController {
     }
 
     /** Status checks in a row that couldn't reach the kettle. */
-    private var pollFailures = 0
+    private val pollFailures = AtomicInteger(0)
 
     private suspend fun refreshOnce() {
-        if (commandWaiting > 0) return
+        if (commandWaiting.get() > 0) return
         // A dropped link is normal (the kettle lets go of idle links); reconnect once straight away,
         // and only report the kettle as unreachable when that keeps failing.
         val ok = withClient(POLL_ATTEMPTS, reportFailure = false) { c ->
@@ -269,8 +303,10 @@ object KettleController {
             )
         }
         if (ok) {
-            pollFailures = 0
-        } else if (++pollFailures >= POLL_FAILURES_BEFORE_ERROR) {
+            pollFailures.set(0)
+        } else if (lastFailure != null) {
+            updateState(_state.value.copy(connected = false, busy = false, error = lastFailure), immediateTile = true)
+        } else if (pollFailures.incrementAndGet() >= POLL_FAILURES_BEFORE_ERROR) {
             updateState(_state.value.copy(connected = false, busy = false, error = UNREACHABLE), immediateTile = true)
         }
     }
@@ -279,7 +315,7 @@ object KettleController {
     private suspend fun withClient(
         maxAttempts: Int,
         reportFailure: Boolean = true,
-        block: (KettleBleClient) -> Unit,
+        block: suspend (KettleBleClient) -> Unit,
     ): Boolean = lock.withLock {
         val key = try { keys.load() } catch (e: Exception) { null }
         if (key == null) {
@@ -300,6 +336,15 @@ object KettleController {
                 updateState(_state.value.copy(busy = false))
                 block(c)
                 result = true
+            } catch (e: SecurityException) {
+                Log.w("Kettle", "missing Bluetooth permission", e)
+                client?.close(); client = null
+                lastFailure = "Allow Nearby Devices permission in the app."
+                updateState(
+                    _state.value.copy(connected = false, busy = false, error = lastFailure),
+                    immediateTile = true,
+                )
+                result = false
             } catch (e: Exception) {
                 Log.w("Kettle", "attempt $attempt failed", e)
                 client?.close(); client = null
@@ -309,7 +354,7 @@ object KettleController {
                 if (attempt >= maxAttempts || !KettleRetryPolicy.shouldRetry(attempt, recoverable)) {
                     updateState(
                         if (reportFailure) {
-                            _state.value.copy(connected = false, busy = false, error = UNREACHABLE)
+                            _state.value.copy(connected = false, busy = false, error = lastFailure ?: UNREACHABLE)
                         } else {
                             _state.value.copy(busy = false)
                         },
@@ -317,12 +362,18 @@ object KettleController {
                     )
                     result = false
                 } else {
-                    Thread.sleep(KettleRetryPolicy.delayMs(attempt))
+                    delay(KettleRetryPolicy.delayMs(attempt))
                     attempt++
                 }
             }
         }
         result == true
+    }
+
+    private suspend fun disconnectIfIdle() {
+        if (watchers.get() == 0 && !_state.value.heating && commandWaiting.get() == 0) {
+            disconnect()
+        }
     }
 
     private suspend fun disconnect() = lock.withLock {
@@ -336,8 +387,8 @@ object KettleController {
         if (!::app.isInitialized) return
         val now = System.currentTimeMillis()
         val tempChanged = next.currentF != prev.currentF
-        if (immediateTile || (tempChanged && now - lastTileUpdateMs >= SURFACE_REFRESH_MIN_MS)) {
-            lastTileUpdateMs = now
+        if (immediateTile || (tempChanged && now - lastSurfaceUpdateMs.get() >= SURFACE_REFRESH_MIN_MS)) {
+            lastSurfaceUpdateMs.set(now)
             requestKettleTileUpdate(app)
             requestKettleComplicationUpdate(app)
         }

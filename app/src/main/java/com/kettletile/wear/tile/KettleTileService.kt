@@ -89,7 +89,7 @@ class KettleTileService : TileService() {
     }
 
     private fun buildLayout(k: KettleUi, unit: String, lastTargetF: Int): LayoutElementBuilders.LayoutElement {
-        val heatTargetF = if (k.heating) k.targetF ?: lastTargetF else (k.targetF ?: lastTargetF)
+        val heatTargetF = if (k.heating) (k.targetF ?: lastTargetF) else lastTargetF
         val shownTarget = Temp.fromF(heatTargetF.toDouble(), unit).roundToInt()
         val current = k.currentF?.let { Temp.fromF(it.toDouble(), unit).roundToInt() }
 

@@ -54,8 +54,10 @@ fun KettleScreen(onOpenSettings: () -> Unit) {
     }
     val unit = s.tempUnit
     var targetF by remember { mutableStateOf(k.targetF ?: s.lastTargetF) }
+    var userEdited by remember { mutableStateOf(false) }
+    LaunchedEffect(k.heating) { if (!k.heating) userEdited = false }
     LaunchedEffect(k.targetF) {
-        if (!k.heating) {
+        if (!k.heating && !userEdited) {
             k.targetF?.let { if (it in 104..212) targetF = it }
         }
     }
@@ -70,6 +72,7 @@ fun KettleScreen(onOpenSettings: () -> Unit) {
         // One step is one degree in the shown unit.
         val nextShown = shownTarget + d
         val nextF = Temp.toF(nextShown.toDouble(), unit).roundToInt().coerceIn(104, 212)
+        userEdited = true
         targetF = nextF
         KettlePrefs.update { it.copy(lastTargetF = nextF) }
         if (nextShown in presets) Haptics.major(ctx) else Haptics.tick(ctx)
@@ -128,6 +131,7 @@ fun KettleScreen(onOpenSettings: () -> Unit) {
                                 "$p",
                                 {
                                     val nextF = Temp.toF(p.toDouble(), unit).roundToInt().coerceIn(104, 212)
+                                    userEdited = true
                                     targetF = nextF
                                     KettlePrefs.update { it.copy(lastTargetF = nextF) }
                                     Haptics.major(ctx)

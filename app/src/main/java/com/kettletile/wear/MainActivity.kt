@@ -1,6 +1,7 @@
 package com.kettletile.wear
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -8,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
@@ -40,16 +42,17 @@ class MainActivity : ComponentActivity() {
                 AppScaffold(timeText = {}) {
                     val perms = rememberLauncherForActivityResult(
                         ActivityResultContracts.RequestMultiplePermissions(),
-                    ) {
-                        KettleController.pollOnceAsync()
+                    ) { results ->
+                        if (results.values.all { it }) KettleController.refreshIfWatching()
                     }
                     LaunchedEffect(Unit) {
-                        perms.launch(
-                            arrayOf(
-                                Manifest.permission.BLUETOOTH_SCAN,
-                                Manifest.permission.BLUETOOTH_CONNECT,
-                            ),
-                        )
+                        val needed = arrayOf(
+                            Manifest.permission.BLUETOOTH_SCAN,
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                        ).filter {
+                            ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (needed.isNotEmpty()) perms.launch(needed.toTypedArray())
                     }
 
                     val nav = rememberSwipeDismissableNavController()
