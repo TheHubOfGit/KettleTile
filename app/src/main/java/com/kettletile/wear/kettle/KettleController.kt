@@ -107,12 +107,25 @@ object KettleController {
         }
     }
 
-    fun unwatch() { watchers = (watchers - 1).coerceAtLeast(0) }
+    fun unwatch() {
+        watchers = (watchers - 1).coerceAtLeast(0)
+        if (watchers == 0 && !_state.value.heating) {
+            poller?.cancel()
+            poller = null
+            scope.launch { disconnect() }
+        }
+    }
 
-    /** Trigger a single background status poll (for example, when the Wear OS Tile refreshes). */
+    /** Trigger a single background status poll, releasing the BLE link right after when idle. */
     fun pollOnceAsync() {
         if (simulated || !::app.isInitialized || !_state.value.hasKey) return
-        scope.launch { refreshOnce() }
+        scope.launch {
+            try {
+                refreshOnce()
+            } finally {
+                if (watchers == 0 && !_state.value.heating) disconnect()
+            }
+        }
     }
 
     /** Heats and always holds, for the kettle's maximum of 60 minutes. */

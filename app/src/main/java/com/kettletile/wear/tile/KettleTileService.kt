@@ -51,7 +51,6 @@ class KettleTileService : TileService() {
         when (clickedId) {
             ID_HEAT -> KettleController.start(KettlePrefs.current.lastTargetF)
             ID_STOP -> KettleController.stop()
-            else -> KettleController.pollOnceAsync()
         }
 
         val k = KettleController.state.value
